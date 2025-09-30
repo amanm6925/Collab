@@ -1,24 +1,65 @@
-// ---------- XPath helpers ----------
+// ====================== Helpers: DOM/Text ======================
+function isText(n) { return n && n.nodeType === Node.TEXT_NODE; }
+function isElement(n) { return n && n.nodeType === Node.ELEMENT_NODE; }
+
+function firstTextDescendant(node) {
+  if (!node) return null;
+  if (isText(node)) return node;
+  for (let i = 0; i < node.childNodes.length; i++) {
+    const t = firstTextDescendant(node.childNodes[i]);
+    if (t) return t;
+  }
+  return null;
+}
+
+function lastTextDescendant(node) {
+  if (!node) return null;
+  if (isText(node)) return node;
+  for (let i = node.childNodes.length - 1; i >= 0; i--) {
+    const t = lastTextDescendant(node.childNodes[i]);
+    if (t) return t;
+  }
+  return null;
+}
+
+function nextTextNodeGlobal(afterNode) {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let n = walker.nextNode(), found = false;
+  while (n) {
+    if (n === afterNode) { found = true; n = walker.nextNode(); break; }
+    n = walker.nextNode();
+  }
+  return found ? n : null;
+}
+
+function prevTextNodeGlobal(beforeNode) {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let prev = null, n = walker.nextNode();
+  while (n) {
+    if (n === beforeNode) return prev;
+    prev = n;
+    n = walker.nextNode();
+  }
+  return null;
+}
+
+// ====================== XPath helpers ======================
 function getXPath(node) {
   if (!node) return "";
-
-  if (node.nodeType === Node.TEXT_NODE) {
+  if (isText(node)) {
     const parent = node.parentNode;
     const parentPath = getXPath(parent);
-    const textSiblings = Array.from(parent.childNodes).filter(
-      (n) => n.nodeType === Node.TEXT_NODE
-    );
+    const textSiblings = Array.from(parent.childNodes).filter(n => isText(n));
     const index = textSiblings.indexOf(node) + 1;
     return `${parentPath}/text()[${index}]`;
   }
-
-  if (node.nodeType === Node.ELEMENT_NODE) {
+  if (isElement(node)) {
     if (node === document.documentElement) return "/html";
     if (node === document.body) return "/html/body";
     const tag = node.tagName.toLowerCase();
     let index = 1;
-    for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
-      if (sib.tagName.toLowerCase() === tag) index++;
+    for (let s = node.previousElementSibling; s; s = s.previousElementSibling) {
+      if (s.tagName.toLowerCase() === tag) index++;
     }
     return `${getXPath(node.parentNode)}/${tag}[${index}]`;
   }
@@ -26,117 +67,129 @@ function getXPath(node) {
 }
 
 function getNodeByXPath(xpath) {
-  const result = document.evaluate(
-    xpath,
-    document,
-    null,
-    XPathResult.FIRST_ORDERED_NODE_TYPE,
-    null
-  );
+  const result = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
   return result.singleNodeValue || null;
 }
 
 function resolveBoundary(boundary) {
   if (!boundary) return null;
   const node = getNodeByXPath(boundary.xpath);
-  if (!node || node.nodeType !== Node.TEXT_NODE) return null;
+  if (!isText(node)) return null;
   const max = node.nodeValue.length;
   const offset = Math.max(0, Math.min(boundary.offset, max));
   return { node, offset };
 }
 
-function surroundRange(range, className) {
+// ====================== Range normalize ======================
+function normalizeRangeToTextNodes(range) {
+  let { startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo } = range;
+
+  if (isElement(sc)) {
+    if (so < sc.childNodes.length) {
+      const child = sc.childNodes[so];
+      let t = firstTextDescendant(child) || nextTextNodeGlobal(child);
+      if (!t) return null;
+      sc = t; so = 0;
+    } else {
+      const prev = sc.childNodes[so - 1];
+      let t = lastTextDescendant(prev) || prevTextNodeGlobal(sc);
+      if (!t) return null;
+      sc = t; so = sc.nodeValue.length;
+    }
+  } else if (!isText(sc)) {
+    const t = nextTextNodeGlobal(sc) || prevTextNodeGlobal(sc);
+    if (!t) return null;
+    sc = t; so = 0;
+  }
+
+  if (isElement(ec)) {
+    if (eo > 0) {
+      const child = ec.childNodes[eo - 1];
+      let t = lastTextDescendant(child) || prevTextNodeGlobal(ec);
+      if (!t) return null;
+      ec = t; eo = ec.nodeValue.length;
+    } else {
+      const child = ec.childNodes[0];
+      let t = firstTextDescendant(child) || nextTextNodeGlobal(ec);
+      if (!t) return null;
+      ec = t; eo = 0;
+    }
+  } else if (!isText(ec)) {
+    const t = prevTextNodeGlobal(ec) || nextTextNodeGlobal(ec);
+    if (!t) return null;
+    ec = t; eo = ec.nodeValue.length;
+  }
+
+  return { startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo };
+}
+
+// ====================== Absolute offsets ======================
+function computeAbsoluteOffsets(range) {
+  const norm = normalizeRangeToTextNodes(range);
+  if (!norm) return { start: null, end: null };
+
+  let counter = 0, startAbs = null, endAbs = null;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode, len = node.nodeValue.length;
+
+    if (node === norm.startContainer && startAbs === null) {
+      startAbs = counter + norm.startOffset;
+    }
+    if (node === norm.endContainer && endAbs === null) {
+      endAbs = counter + norm.endOffset;
+    }
+
+    counter += len;
+    if (startAbs !== null && endAbs !== null) break;
+  }
+  return { start: startAbs, end: endAbs };
+}
+
+// ====================== Painting ======================
+function surroundRange(range, className, id) {
   const span = document.createElement("span");
   span.className = className;
+  if (id) span.dataset.highlightId = id;
   try {
     range.surroundContents(span);
-  } catch (e) {
+  } catch {
     const frag = range.extractContents();
     span.appendChild(frag);
     range.insertNode(span);
   }
 }
 
-// ---------- Normalize Range ----------
-function normalizeRangeToTextNodes(range) {
-  let { startContainer, startOffset, endContainer, endOffset } = range;
-
-  // If startContainer is an element, dive into its child text node
-  if (startContainer.nodeType === Node.ELEMENT_NODE) {
-    const child = startContainer.childNodes[startOffset];
-    if (child && child.nodeType === Node.TEXT_NODE) {
-      startContainer = child;
-      startOffset = 0;
-    }
-  }
-
-  // Same for endContainer
-  if (endContainer.nodeType === Node.ELEMENT_NODE) {
-    const child = endContainer.childNodes[endOffset - 1];
-    if (child && child.nodeType === Node.TEXT_NODE) {
-      endContainer = child;
-      endOffset = child.nodeValue.length;
-    }
-  }
-
-  return { startContainer, startOffset, endContainer, endOffset };
-}
-
-// ---------- TextPosition helpers ----------
-function computeAbsoluteOffsets(range) {
-  const norm = normalizeRangeToTextNodes(range);
-  let counter = 0;
-  let startOffsetAbs = null;
-  let endOffsetAbs = null;
-
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  let nodeIndex = 0;
-  while (walker.nextNode()) {
-    const node = walker.currentNode;
-    nodeIndex++;
-    const raw = node.nodeValue;
-    const len = raw.length;
-
-    if (!raw.trim()) {
-      console.log(`⏭️ [Sender] Skipping whitespace node #${nodeIndex} [${counter}, ${counter + len}]`);
-      counter += len;
-      continue;
-    }
-
-    console.log(`🔎 [Sender] Node #${nodeIndex}: "${raw.slice(0, 20)}..." [${counter}, ${counter + len}]`);
-
-    if (node === norm.startContainer && startOffsetAbs === null) {
-      startOffsetAbs = counter + norm.startOffset;
-      console.log(`📍 [Sender] Start found at abs=${startOffsetAbs}`);
-    }
-
-    if (node === norm.endContainer && endOffsetAbs === null) {
-      endOffsetAbs = counter + norm.endOffset;
-      console.log(`📍 [Sender] End found at abs=${endOffsetAbs}`);
-    }
-
-    counter += len;
-
-    if (node === norm.endContainer) {
-      break;
-    }
-  }
-  return { start: startOffsetAbs, end: endOffsetAbs };
-}
-
-// ---------- WebSocket ----------
+// ====================== WebSocket ======================
 const socket = new WebSocket("ws://localhost:8080");
-socket.onopen = () => console.log("🔌 Connected to server");
-socket.onclose = () => console.log("❌ Disconnected from server");
+socket.onopen = () => {
+  console.log("🔌 Connected");
+  socket.send(JSON.stringify({ type: "join", url: location.href }));
+};
+socket.onclose = () => console.log("❌ Disconnected");
 
-socket.onmessage = (event) => {
-  const data = JSON.parse(event.data);
-  if (!data || !data.start || !data.end) return;
-  console.log("🔥 Remote highlight received:", data);
-  applyRemoteHighlight(data);
+// ====================== Local undo stack ======================
+const myHighlights = []; // stack of IDs created by me
+
+// ====================== Receive ======================
+socket.onmessage = (ev) => {
+  const data = JSON.parse(ev.data);
+  if (data.type === "sync" && Array.isArray(data.highlights)) {
+    for (const h of data.highlights) applyRemoteHighlight(h);
+    return;
+  }
+  if (data.type === "highlight") {
+    applyRemoteHighlight(data);
+    return;
+  }
+  if (data.type === "delete") {
+    removeHighlightById(data.id);
+    return;
+  }
+  if (data.start && data.end) applyRemoteHighlight(data); // backward compat
 };
 
-// ---------- Local highlight ----------
+// ====================== Send on selection ======================
 document.addEventListener("mouseup", () => {
   setTimeout(() => {
     const sel = window.getSelection();
@@ -145,111 +198,143 @@ document.addEventListener("mouseup", () => {
     const text = sel.toString();
     if (!text) return;
 
-    // Normalize range
     const norm = normalizeRangeToTextNodes(range);
+    if (!norm || !isText(norm.startContainer) || !isText(norm.endContainer)) return;
 
-    // Local highlight
-    console.log("Applying local highlight:", text);
-    const localRange = range.cloneRange();
-    surroundRange(localRange, "my-highlight");
+    const ctx = norm.startContainer.nodeValue || "";
+    const prefix = ctx.slice(Math.max(0, norm.startOffset - 15), norm.startOffset);
+    const suffix = ctx.slice(norm.endOffset, norm.endOffset + 15);
+    const pos = computeAbsoluteOffsets(range);
+    if (pos.start == null || pos.end == null || pos.start === pos.end) return;
 
-    // Build TextQuote
-    const context = norm.startContainer.nodeValue || "";
-    const prefix = context.slice(Math.max(0, norm.startOffset - 15), norm.startOffset);
-    const suffix = context.slice(norm.endOffset, norm.endOffset + 15);
-
-    // Compute absolute offsets
-    const absOffsets = computeAbsoluteOffsets(range);
-    console.log("📤 Sending highlight with position:", absOffsets);
-
+    const id = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random());
     const payload = {
       type: "highlight",
+      id,
       url: location.href,
       text,
       start: { xpath: getXPath(norm.startContainer), offset: norm.startOffset },
-      end: { xpath: getXPath(norm.endContainer), offset: norm.endOffset },
+      end:   { xpath: getXPath(norm.endContainer),   offset: norm.endOffset },
       quote: { prefix, exact: text, suffix },
-      position: absOffsets,
+      position: pos,
     };
-
     socket.send(JSON.stringify(payload));
+    myHighlights.push(id); // track for undo
+
+    const local = range.cloneRange();
+    surroundRange(local, "my-highlight", id);
+
     sel.removeAllRanges();
-  }, 50);
+  }, 30);
 });
 
-// ---------- Remote highlight ----------
-function applyRemoteHighlight({ text, start, end, quote, position }) {
-  // Try XPath first
-  const startB = resolveBoundary(start);
-  const endB = resolveBoundary(end);
-  if (startB && endB) {
-    const range = document.createRange();
-    range.setStart(startB.node, startB.offset);
-    range.setEnd(endB.node, endB.offset);
+// ====================== Delete / Undo ======================
+function removeHighlightById(id) {
+  let removed = 0;
+  let spans = document.querySelectorAll(`[data-highlight-id="${id}"]`);
+  while (spans.length > 0) {
+    spans.forEach(span => {
+      const parent = span.parentNode;
+      if (!parent) return;
+      while (span.firstChild) parent.insertBefore(span.firstChild, span);
+      parent.removeChild(span);
+      removed++;
+    });
+    spans = document.querySelectorAll(`[data-highlight-id="${id}"]`);
+  }
+  if (removed > 0) {
+    console.log(`🗑️ Fully removed ${removed} span(s) for highlight:`, id);
+  }
+}
 
-    if (range.toString() === text) {
-      surroundRange(range, "my-highlight");
+
+// Context menu delete (right-click on highlight)
+document.addEventListener("contextmenu", (e) => {
+  const span = e.target.closest(".my-highlight");
+  if (span && span.dataset.highlightId) {
+    e.preventDefault();
+    if (confirm("Delete this highlight?")) {
+      const id = span.dataset.highlightId;
+      // Remove locally first
+      removeHighlightById(id);
+      // Tell server so others also remove it
+      socket.send(JSON.stringify({ type: "delete", id, url: location.href }));
+    }
+  }
+});
+
+// Undo last created highlight (Ctrl+Z)
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "z") {
+    const lastId = myHighlights.pop();
+    if (lastId) {
+      removeHighlightById(lastId);
+      socket.send(JSON.stringify({ type: "delete", id: lastId, url: location.href }));
+    }
+  }
+});
+
+// ====================== Remote highlight ======================
+function applyRemoteHighlight({ id, text, start, end, quote, position }) {
+  if (!id) return;
+
+  // ✅ Always clean old copies first
+  removeHighlightById(id);
+
+  let applied = false;
+
+  // --- Try XPath ---
+  const sb = resolveBoundary(start), eb = resolveBoundary(end);
+  if (sb && eb) {
+    const r = document.createRange();
+    r.setStart(sb.node, sb.offset);
+    r.setEnd(eb.node, eb.offset);
+    if (r.toString() === text) {
+      surroundRange(r, "my-highlight", id);
       console.log("✅ Remote highlight applied via XPath:", text);
-      return;
+      applied = true;
     }
   }
 
-  // Try TextPosition
-  if (position && typeof position.start === "number") {
-    console.warn("⚠️ XPath failed, trying TextPosition", position);
-
+  // --- Try TextPosition ---
+  if (!applied && position && typeof position.start === "number" && typeof position.end === "number") {
     let counter = 0;
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
-      const node = walker.currentNode;
-      const raw = node.nodeValue;
-      const len = raw.length;
-
-      if (!raw.trim()) {
-        console.log(`⏭️ [Receiver] Skipping whitespace node [${counter}, ${counter + len}]`);
-        counter += len;
-        continue;
-      }
-
-      const nextCounter = counter + len;
-      console.log(`🔎 [Receiver] Node: "${raw.slice(0, 20)}..." [${counter}, ${nextCounter}]`);
-
-      if (position.start >= counter && position.end <= nextCounter) {
-        const startInNode = Math.max(0, position.start - counter);
-        const endInNode = Math.min(raw.length, position.end - counter);
-
-        console.log(
-          `📥 [Receiver] Applying highlight: startInNode=${startInNode}, endInNode=${endInNode}, text="${raw.slice(startInNode, endInNode)}"`
-        );
-
+      const node = walker.currentNode, len = node.nodeValue.length, next = counter + len;
+      if (position.start >= counter && position.end <= next) {
         const r = document.createRange();
-        r.setStart(node, startInNode);
-        r.setEnd(node, endInNode);
-        surroundRange(r, "my-highlight textpos");
+        r.setStart(node, Math.max(0, Math.min(position.start - counter, len)));
+        r.setEnd(node,   Math.max(0, Math.min(position.end - counter, len)));
+        surroundRange(r, "my-highlight textpos", id);
         console.log("✅ Remote highlight applied via TextPosition:", text);
-        return;
+        applied = true;
+        break;
       }
-      counter = nextCounter;
+      counter = next;
     }
   }
 
-  // Fallback: TextQuote
-  if (quote) {
-    console.warn("⚠️ XPath & TextPosition failed, trying TextQuote");
+  // --- Try TextQuote ---
+  if (!applied && quote && quote.exact) {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       const node = walker.currentNode;
-      const idx = node.nodeValue.indexOf(quote.exact);
-      if (idx !== -1) {
+      let idx = node.nodeValue.indexOf(quote.exact);
+      while (idx !== -1) {
         const r = document.createRange();
         r.setStart(node, idx);
         r.setEnd(node, idx + quote.exact.length);
-        surroundRange(r, "my-highlight textquote");
+        surroundRange(r, "my-highlight textquote", id);
         console.log("✅ Remote highlight applied via TextQuote:", quote.exact);
-        return;
+        applied = true;
+        break;
       }
+      if (applied) break;
     }
   }
 
-  console.warn("⚠️ All anchor strategies failed for:", text);
+  if (!applied) {
+    console.warn("⚠️ Could not apply remote highlight:", id, text);
+  }
 }
