@@ -3,3 +3,7 @@
   padding: 0 2px;
   border-radius: 2px;
 }
+.my-highlight { background: yellow; }
+.my-highlight.textpos { background: lightgreen; }
+.my-highlight.textquote { background: orange; }
+
