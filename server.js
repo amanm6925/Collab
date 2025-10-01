@@ -7,11 +7,12 @@ const PORT = process.env.PORT || 8080;
 
 // ---------- Firestore init ----------
 const db = new Firestore({
-  keyFilename: "/home/aman/keys/fb-sa.json", // 🔑 update path to your service account JSON
+  keyFilename: "/home/aman/keys/fb-sa.json", // 🔑 path to your service account JSON
 });
 
 // ---------- Rooms (live WS sets) ----------
 const rooms = new Map(); // roomId (canonicalUrl) -> Set<ws>
+const presenceState = new Map(); // roomId -> Map<userId, ts>
 
 // --- Canonical URL + Safe Firestore ID ---
 function canonicalizeUrl(raw) {
@@ -111,6 +112,12 @@ async function updateReaction(roomId, highlightId, emoji, userId, action) {
     reactions[emoji] = arr;
     tx.set(ref, { reactions }, { merge: true });
   });
+}
+
+// ---------- Presence helpers ----------
+function broadcastPresence(roomId) {
+  const users = [...(presenceState.get(roomId)?.keys() || [])];
+  broadcastToRoom(roomId, { type: "presence-state", users });
 }
 
 // ---------- WebSocket server ----------
@@ -223,10 +230,23 @@ wss.on("connection", (ws) => {
       console.log(`✨ Reaction ${msg.emoji} ${msg.action} by ${msg.userId}`);
       return;
     }
+
+    // PRESENCE
+    if (msg.type === "presence" && msg.url && msg.userId) {
+      const canon = canonicalizeUrl(msg.url);
+      if (!presenceState.has(canon)) presenceState.set(canon, new Map());
+      presenceState.get(canon).set(msg.userId, Date.now());
+      broadcastPresence(canon);
+      return;
+    }
   });
 
   ws.on("close", () => {
     leaveRoom(ws);
+    if (ws.roomId && presenceState.has(ws.roomId) && ws.userId) {
+      presenceState.get(ws.roomId).delete(ws.userId);
+      broadcastPresence(ws.roomId);
+    }
     console.log("Client disconnected");
   });
 });
