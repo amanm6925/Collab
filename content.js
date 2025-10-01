@@ -1,3 +1,100 @@
+function createSidebar() {
+  if (document.getElementById("highlight-sidebar")) return;
+
+  const sidebar = document.createElement("div");
+  sidebar.id = "highlight-sidebar";
+  sidebar.style.cssText = `
+    position: fixed;
+    top: 0;
+    right: 0;
+    width: 300px;
+    height: 100%;
+    background: #f9f9f9;
+    border-left: 1px solid #ddd;
+    overflow-y: auto;
+    font-family: sans-serif;
+    font-size: 14px;
+    z-index: 999999;
+    padding: 8px;
+  `;
+  document.body.appendChild(sidebar);
+}
+
+function renderSidebar() {
+  const sidebar = document.getElementById("highlight-sidebar");
+  if (!sidebar) return;
+
+  sidebar.innerHTML = ""; // clear & re-render
+
+  Object.values(highlightsById).forEach(h => {
+    const div = document.createElement("div");
+    div.style.borderBottom = "1px solid #ccc";
+    div.style.padding = "6px";
+
+    // Highlight snippet
+    const snippet = document.createElement("div");
+    snippet.textContent = `"${h.text}"`;
+    snippet.style.fontWeight = "bold";
+    div.appendChild(snippet);
+
+    // Comments
+    const comments = document.createElement("div");
+    h.comments.forEach(c => {
+      const cdiv = document.createElement("div");
+      cdiv.textContent = `${c.authorId || "anon"}: ${c.text}`;
+      comments.appendChild(cdiv);
+    });
+    div.appendChild(comments);
+
+    // Add new comment form
+    const input = document.createElement("input");
+    input.type = "text";
+    input.placeholder = "Add comment…";
+    input.style.width = "90%";
+    input.onkeydown = (e) => {
+      if (e.key === "Enter" && input.value.trim()) {
+        const msg = {
+          type: "comment",
+          url: location.href,
+          highlightId: h.id,
+          authorId: "anon", // later replace with user identity
+          text: input.value.trim(),
+          createdAt: Date.now()
+        };
+        socket.send(JSON.stringify(msg));
+        input.value = "";
+      }
+    };
+    div.appendChild(input);
+
+    // Reactions
+    const reactionsDiv = document.createElement("div");
+    ["👍","🔥"].forEach(emoji => {
+      const btn = document.createElement("button");
+      btn.textContent = `${emoji} ${(h.reactions?.[emoji]?.length || 0)}`;
+      btn.style.marginRight = "4px";
+      btn.onclick = () => {
+        socket.send(JSON.stringify({
+          type: "reaction",
+          url: location.href,
+          highlightId: h.id,
+          emoji,
+          userId: "anon",
+          action: h.reactions?.[emoji]?.includes("anon") ? "remove" : "add"
+        }));
+      };
+      reactionsDiv.appendChild(btn);
+    });
+    div.appendChild(reactionsDiv);
+
+    sidebar.appendChild(div);
+  });
+}
+
+
+createSidebar();
+
+
 // ====================== Helpers: DOM/Text ======================
 function isText(n) { return n && n.nodeType === Node.TEXT_NODE; }
 function isElement(n) { return n && n.nodeType === Node.ELEMENT_NODE; }
@@ -170,22 +267,55 @@ socket.onclose = () => console.log("❌ Disconnected");
 
 // ====================== Local undo stack ======================
 const myHighlights = []; // stack of IDs created by me
+const highlightsById = {}; // id -> {text, comments, reactions}
 
 // ====================== Receive ======================
 socket.onmessage = (ev) => {
   const data = JSON.parse(ev.data);
   if (data.type === "sync" && Array.isArray(data.highlights)) {
-    for (const h of data.highlights) applyRemoteHighlight(h);
+    data.highlights.forEach(h => {
+      if (!highlightsById[h.id]) {
+        highlightsById[h.id] = { ...h, comments: h.comments || [], reactions: h.reactions || {} };
+      }
+      applyRemoteHighlight(h);
+    });
+    renderSidebar();
     return;
   }
+
   if (data.type === "highlight") {
+    highlightsById[data.id] = { ...data, comments: [], reactions: {} };
+    renderSidebar();
     applyRemoteHighlight(data);
-    return;
   }
+
+  if (data.type === "comment") {
+    const h = highlightsById[data.highlightId];
+    if (h) {
+      h.comments.push(data.comment);
+      renderSidebar();
+    }
+  }
+
+  if (data.type === "reaction") {
+    const h = highlightsById[data.highlightId];
+    if (h) {
+      if (!h.reactions[data.emoji]) h.reactions[data.emoji] = [];
+      if (data.action === "add") {
+        if (!h.reactions[data.emoji].includes(data.userId))
+          h.reactions[data.emoji].push(data.userId);
+      } else {
+        h.reactions[data.emoji] = h.reactions[data.emoji].filter(u => u !== data.userId);
+      }
+      renderSidebar();
+    }
+  }
+
   if (data.type === "delete") {
     removeHighlightById(data.id);
     return;
   }
+
   if (data.start && data.end) applyRemoteHighlight(data); // backward compat
 };
 

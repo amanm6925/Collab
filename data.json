@@ -1,6 +1,126 @@
 {
   "rooms": {
     "https://en.wikipedia.org/wiki/Bengaluru": {
+      "highlights": [
+        {
+          "id": "f293377a-4789-44b8-ab48-301cc4f64569",
+          "createdAt": 1759288679585,
+          "url": "https://en.wikipedia.org/wiki/Bengaluru",
+          "text": "Bangalore",
+          "start": {
+            "xpath": "/html/body/div[2]/div[1]/div[3]/main[1]/div[3]/div[3]/div[1]/p[2]/b[2]/text()[1]",
+            "offset": 0
+          },
+          "end": {
+            "xpath": "/html/body/div[2]/div[1]/div[3]/main[1]/div[3]/div[3]/div[1]/p[2]/b[2]/text()[1]",
+            "offset": 9
+          },
+          "quote": {
+            "prefix": "",
+            "exact": "Bangalore",
+            "suffix": ""
+          },
+          "position": {
+            "start": 15699,
+            "end": 15708
+          }
+        },
+        {
+          "id": "7172b798-aa45-4ca9-8262-ff2439ebfaa6",
+          "createdAt": 1759288708368,
+          "url": "https://en.wikipedia.org/wiki/Bengaluru",
+          "text": "largest",
+          "start": {
+            "xpath": "/html/body/div[2]/div[1]/div[3]/main[1]/div[3]/div[3]/div[1]/p[2]/text()[5]",
+            "offset": 5
+          },
+          "end": {
+            "xpath": "/html/body/div[2]/div[1]/div[3]/main[1]/div[3]/div[3]/div[1]/p[2]/text()[5]",
+            "offset": 12
+          },
+          "quote": {
+            "prefix": " and ",
+            "exact": "largest",
+            "suffix": " city of the so"
+          },
+          "position": {
+            "start": 15771,
+            "end": 15778
+          }
+        },
+        {
+          "id": "6a9a52bf-aec1-416d-8186-ca18af5fc8e4",
+          "createdAt": 1759288994352,
+          "url": "https://en.wikipedia.org/wiki/Bengaluru",
+          "text": "southern",
+          "start": {
+            "xpath": "/html/body/div[2]/div[1]/div[3]/main[1]/div[3]/div[3]/div[1]/p[2]/text()[6]",
+            "offset": 13
+          },
+          "end": {
+            "xpath": "/html/body/div[2]/div[1]/div[3]/main[1]/div[3]/div[3]/div[1]/p[2]/text()[6]",
+            "offset": 21
+          },
+          "quote": {
+            "prefix": " city of the ",
+            "exact": "southern",
+            "suffix": " "
+          },
+          "position": {
+            "start": 15791,
+            "end": 15799
+          }
+        },
+        {
+          "id": "66d2a523-c769-49c8-b5d2-c8356bc03345",
+          "createdAt": 1759288997621,
+          "url": "https://en.wikipedia.org/wiki/Bengaluru",
+          "text": "had",
+          "start": {
+            "xpath": "/html/body/div[2]/div[1]/div[3]/main[1]/div[3]/div[3]/div[1]/p[2]/text()[14]",
+            "offset": 11
+          },
+          "end": {
+            "xpath": "/html/body/div[2]/div[1]/div[3]/main[1]/div[3]/div[3]/div[1]/p[2]/text()[14]",
+            "offset": 14
+          },
+          "quote": {
+            "prefix": ", the city ",
+            "exact": "had",
+            "suffix": " a population o"
+          },
+          "position": {
+            "start": 15860,
+            "end": 15863
+          },
+          "comments": [
+            {
+              "id": "cde4acbe-7139-41a8-9703-450470e2c954",
+              "highlightId": "66d2a523-c769-49c8-b5d2-c8356bc03345",
+              "authorId": "anon",
+              "text": "Has",
+              "createdAt": 1759289001453
+            },
+            {
+              "id": "0eb03f61-5f65-4844-b7b1-3585a8da268b",
+              "highlightId": "66d2a523-c769-49c8-b5d2-c8356bc03345",
+              "authorId": "anon",
+              "text": "Has been",
+              "createdAt": 1759289006180
+            }
+          ],
+          "reactions": {
+            "👍": [
+              "anon"
+            ],
+            "🔥": [
+              "anon"
+            ]
+          }
+        }
+      ]
+    },
+    "https://www.google.com/search?gs_lcrp=EgZjaHJvbWUyBggAEEUYOTIHCAEQIRiPAtIBCDE4MjdqMGo3qAIAsAIA&ie=UTF-8&oq=bangalore+wiki&q=bangalore+wiki&sourceid=chrome": {
       "highlights": []
     }
   }

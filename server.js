@@ -138,6 +138,54 @@ wss.on("connection", (ws) => {
       broadcastToRoom(roomId, { type: "delete", id: msg.id });
       return;
     }
+
+    // Add comment
+    if (msg.type === "comment" && msg.highlightId && msg.text) {
+      const roomId = roomIdFromUrl(msg.url);
+      const comment = {
+        id: msg.id || crypto.randomUUID(),
+        highlightId: msg.highlightId,
+        authorId: msg.authorId || "anon",
+        text: msg.text,
+        createdAt: Date.now()
+      };
+
+      const room = db.rooms[roomId];
+      if (!room) return;
+
+      const h = room.highlights.find(h => h.id === msg.highlightId);
+      if (h) {
+        if (!h.comments) h.comments = [];
+        h.comments.push(comment);
+        saveDB();
+        broadcastToRoom(roomId, { type: "comment", highlightId: h.id, comment });
+      }
+      return;
+    }
+
+    // Reaction
+    if (msg.type === "reaction" && msg.highlightId && msg.emoji && msg.userId) {
+      const roomId = roomIdFromUrl(msg.url);
+      const room = db.rooms[roomId];
+      if (!room) return;
+
+      const h = room.highlights.find(h => h.id === msg.highlightId);
+      if (h) {
+        if (!h.reactions) h.reactions = {};
+        if (!h.reactions[msg.emoji]) h.reactions[msg.emoji] = [];
+
+        if (msg.action === "add" && !h.reactions[msg.emoji].includes(msg.userId)) {
+          h.reactions[msg.emoji].push(msg.userId);
+        }
+        if (msg.action === "remove") {
+          h.reactions[msg.emoji] = h.reactions[msg.emoji].filter(u => u !== msg.userId);
+        }
+        saveDB();
+        broadcastToRoom(roomId, { type: "reaction", highlightId: h.id, emoji: msg.emoji, userId: msg.userId, action: msg.action });
+      }
+      return;
+    }
+
   });
 
   ws.on("close", () => {
