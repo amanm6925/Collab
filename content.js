@@ -1,18 +1,14 @@
+// ====================== Imports ======================
+import * as Y from "yjs";
+
 // ====================== Globals ======================
 const myUserId = "anon-" + Math.floor(Math.random() * 10000);
-const highlightsById = {};
-const myHighlights = [];
-const userColors = {}; // consistent colors per user
 
-function colorForUser(id) {
-  if (!userColors[id]) {
-    const hash = [...id].reduce((a, c) => a + c.charCodeAt(0), 0);
-    userColors[id] = `hsl(${hash % 360}, 70%, 60%)`;
-  }
-  return userColors[id];
-}
+// Our CRDT document
+const ydoc = new Y.Doc();
+const yHighlights = ydoc.getMap("highlights");
 
-// ====================== Sidebar Setup ======================
+// ====================== Sidebar ======================
 function createSidebar() {
   if (document.getElementById("highlight-sidebar")) return;
 
@@ -33,7 +29,6 @@ function createSidebar() {
     padding: 8px;
   `;
 
-  // Separate sections
   const highlightList = document.createElement("div");
   highlightList.id = "highlight-list";
   sidebar.appendChild(highlightList);
@@ -48,52 +43,51 @@ function createSidebar() {
   document.body.appendChild(sidebar);
 }
 
-function renderSidebar() {
+function renderSidebarFromYDoc() {
   const highlightList = document.getElementById("highlight-list");
   if (!highlightList) return;
+  highlightList.innerHTML = "";
 
-  highlightList.innerHTML = ""; // only clear highlights section
-
-  Object.values(highlightsById).forEach(h => {
+  for (const [id, yH] of yHighlights.entries()) {
     const div = document.createElement("div");
     div.style.borderBottom = "1px solid #ccc";
     div.style.padding = "6px";
 
     // Highlight snippet
     const snippet = document.createElement("div");
-    snippet.textContent = `"${h.text}"`;
+    snippet.textContent = `"${yH.get("text")}"`;
     snippet.style.fontWeight = "bold";
     div.appendChild(snippet);
 
     // Comments
     const comments = document.createElement("div");
-    h.comments.forEach(c => {
-      const cdiv = document.createElement("div");
-      const authorSpan = document.createElement("span");
-      authorSpan.textContent = c.authorId || "anon";
-      authorSpan.style.color = colorForUser(c.authorId || "anon");
-      cdiv.appendChild(authorSpan);
-      cdiv.appendChild(document.createTextNode(`: ${c.text}`));
-      comments.appendChild(cdiv);
-    });
+    const yComments = yH.get("comments");
+    if (yComments instanceof Y.Array) {
+      yComments.toArray().forEach(c => {
+        const cdiv = document.createElement("div");
+        cdiv.textContent = `${c.get("authorId") || "anon"}: ${c.get("text")}`;
+        comments.appendChild(cdiv);
+      });
+    }
     div.appendChild(comments);
 
-    // Add new comment form
+    // Add comment form
     const input = document.createElement("input");
     input.type = "text";
     input.placeholder = "Add comment…";
     input.style.width = "90%";
     input.onkeydown = (e) => {
       if (e.key === "Enter" && input.value.trim()) {
-        const msg = {
-          type: "comment",
-          url: location.href,
-          highlightId: h.id,
-          authorId: myUserId,
-          text: input.value.trim(),
-          createdAt: Date.now()
-        };
-        socket.send(JSON.stringify(msg));
+        ydoc.transact(() => {
+          const yComments = yH.get("comments");
+          const yC = new Y.Map();
+          yC.set("id", crypto.randomUUID());
+          yC.set("highlightId", id);
+          yC.set("authorId", myUserId);
+          yC.set("text", input.value.trim());
+          yC.set("createdAt", Date.now());
+          yComments.push([yC]);
+        });
         input.value = "";
       }
     };
@@ -101,151 +95,364 @@ function renderSidebar() {
 
     // Reactions
     const reactionsDiv = document.createElement("div");
-    ["👍", "🔥"].forEach(emoji => {
+    const yReacts = yH.get("reactions");
+    ["👍","🔥"].forEach(emoji => {
+      let users = [];
+      if (yReacts instanceof Y.Map) {
+        const arr = yReacts.get(emoji);
+        if (arr instanceof Y.Array) {
+          users = arr.toArray();
+        }
+      }
+
       const btn = document.createElement("button");
-      btn.textContent = `${emoji} ${(h.reactions?.[emoji]?.length || 0)}`;
+      btn.textContent = `${emoji} ${users.length}`;
       btn.style.marginRight = "4px";
       btn.onclick = () => {
-        socket.send(JSON.stringify({
-          type: "reaction",
-          url: location.href,
-          highlightId: h.id,
-          emoji,
-          userId: myUserId,
-          action: h.reactions?.[emoji]?.includes(myUserId) ? "remove" : "add"
-        }));
+        ydoc.transact(() => {
+          let arr = yReacts.get(emoji);
+          if (!(arr instanceof Y.Array)) {
+            arr = new Y.Array();
+            yReacts.set(emoji, arr);
+          }
+          const already = arr.toArray().includes(myUserId);
+          if (already) {
+            const idx = arr.toArray().indexOf(myUserId);
+            if (idx !== -1) arr.delete(idx, 1);
+          } else {
+            arr.push([myUserId]);
+          }
+        });
       };
       reactionsDiv.appendChild(btn);
     });
     div.appendChild(reactionsDiv);
 
     highlightList.appendChild(div);
-  });
+  }
 }
 
+createSidebar();
+
+// ====================== Overlay Layer ======================
+function ensureHighlightLayer() {
+  if (document.getElementById("highlight-layer")) return;
+  const layer = document.createElement("div");
+  layer.id = "highlight-layer";
+  layer.style.position = "absolute";
+  layer.style.left = "0";
+  layer.style.top = "0";
+  layer.style.width = "100%";
+  layer.style.pointerEvents = "none";
+  layer.style.zIndex = "999998"; // below sidebar
+  document.body.appendChild(layer);
+}
+ensureHighlightLayer();
+
+function drawOverlayForRange(range, id) {
+  const layer = document.getElementById("highlight-layer");
+  if (!layer) return;
+
+  // Remove old overlays for this id
+  layer.querySelectorAll(`[data-highlight-id="${id}"]`).forEach(el => el.remove());
+
+  const rects = range.getClientRects();
+  for (const rect of rects) {
+    const div = document.createElement("div");
+    div.dataset.highlightId = id;
+    div.className = "highlight-overlay";
+    div.style.position = "absolute";
+    div.style.left = rect.left + window.scrollX + "px";
+    div.style.top = rect.top + window.scrollY + "px";
+    div.style.width = rect.width + "px";
+    div.style.height = rect.height + "px";
+    div.style.background = "yellow";
+    div.style.opacity = "0.4";
+    div.style.pointerEvents = "auto"; // allow context menu
+    layer.appendChild(div);
+  }
+}
+
+function clearAllOverlays() {
+  const layer = document.getElementById("highlight-layer");
+  if (layer) layer.innerHTML = "";
+}
+
+function removeHighlightById(id) {
+  const layer = document.getElementById("highlight-layer");
+  if (!layer) return;
+  layer.querySelectorAll(`[data-highlight-id="${id}"]`).forEach(el => el.remove());
+}
+
+// ====================== WebSocket with Yjs ======================
+const socket = new WebSocket("ws://localhost:8080");
+
+ydoc.on("update", (update, origin) => {
+  if (origin !== "remote") {
+    socket.send(JSON.stringify({
+      type: "y-update",
+      url: location.href,
+      update: Array.from(update)
+    }));
+  }
+});
+
+let lastPaintOrigin = "remote-update";
+
+ydoc.on("updateV2", (update, origin) => {
+  if (typeof origin === "string") lastPaintOrigin = origin;
+  scheduleRepaint();
+});
+
+socket.addEventListener("open", () => {
+  console.log("🔌 Connected");
+  socket.send(JSON.stringify({ type: "join", url: location.href }));
+  socket.send(JSON.stringify({ type: "presence", url: location.href, userId: myUserId }));
+});
+
+socket.addEventListener("message", (ev) => {
+  const data = JSON.parse(ev.data);
+
+  if (data.type === "y-update") {
+    const update = new Uint8Array(data.update);
+    Y.applyUpdate(ydoc, update, "remote-update");
+  }
+
+  if (data.type === "y-sync") {
+    const update = new Uint8Array(data.update);
+    Y.applyUpdate(ydoc, update, "remote-sync");
+    console.log("🟢 Synced initial state from server");
+  }
+
+  if (data.type === "presence-state") {
+    renderPresence(data.users);
+  }
+});
+
+// ====================== Presence ======================
 function renderPresence(users) {
   const presenceDiv = document.getElementById("presence-list");
   if (!presenceDiv) return;
-
   presenceDiv.innerHTML = `<b>Online: ${users.length}</b>`;
   const ul = document.createElement("ul");
   ul.style.listStyle = "none";
   ul.style.padding = "0";
-  users.forEach((u) => {
+  users.forEach(u => {
     const li = document.createElement("li");
-    li.style.display = "flex";
-    li.style.alignItems = "center";
-    li.style.margin = "2px 0";
-
-    const dot = document.createElement("span");
-    dot.style.display = "inline-block";
-    dot.style.width = "10px";
-    dot.style.height = "10px";
-    dot.style.borderRadius = "50%";
-    dot.style.marginRight = "6px";
-    dot.style.background = colorForUser(u);
-
-    li.appendChild(dot);
-    li.appendChild(document.createTextNode(u));
+    li.textContent = u;
     ul.appendChild(li);
   });
   presenceDiv.appendChild(ul);
 }
 
-createSidebar();
+// ====================== DOM Highlight Rendering ======================
+function applyHighlightFromY(id, yH, origin = "remote-update") {
+  const text = yH.get("text");
+  const start = yH.get("start");
+  const end = yH.get("end");
+  const position = yH.get("position");
 
-// ====================== WebSocket ======================
-const socket = new WebSocket("ws://localhost:8080");
-socket.onopen = () => {
-  console.log("🔌 Connected");
-  socket.send(JSON.stringify({ type: "join", url: location.href }));
-  socket.send(JSON.stringify({ type: "presence", url: location.href, userId: myUserId }));
-};
-socket.onclose = () => console.log("❌ Disconnected");
+  // Try TextPosition first
+  if (applyByTextPosition(id, position, text)) return;
 
-socket.onmessage = (ev) => {
-  const data = JSON.parse(ev.data);
+  // Fallback: XPath
+  const sb = resolveBoundary(start);
+  const eb = resolveBoundary(end);
+  if (sb && eb) {
+    const r = document.createRange();
+    r.setStart(sb.node, sb.offset);
+    r.setEnd(eb.node, eb.offset);
+    drawOverlayForRange(r, id);
+    return;
+  }
 
-  if (data.type === "sync" && Array.isArray(data.highlights)) {
-    data.highlights.forEach(h => {
-      if (!highlightsById[h.id]) {
-        highlightsById[h.id] = { ...h, comments: h.comments || [], reactions: h.reactions || {} };
-      }
-      applyRemoteHighlight(h);
+  console.warn("⚠️ Could not anchor highlight:", id, text);
+}
+
+function renderHighlightsFromYDoc(origin = "remote-update") {
+  clearAllOverlays();
+
+  const items = [];
+  for (const [id, yH] of yHighlights.entries()) {
+    const pos = yH.get("position") || {};
+    items.push({ id, yH, start: typeof pos.start === "number" ? pos.start : -1 });
+  }
+  items.sort((a, b) => b.start - a.start);
+
+  for (const { id, yH } of items) {
+    applyHighlightFromY(id, yH, origin);
+  }
+}
+
+// ====================== Repaint Scheduling ======================
+let paintScheduled = false;
+function scheduleRepaint() {
+  if (paintScheduled) return;
+  paintScheduled = true;
+  requestAnimationFrame(() => {
+    renderSidebarFromYDoc();
+    renderHighlightsFromYDoc(lastPaintOrigin);
+    paintScheduled = false;
+  });
+}
+
+yHighlights.observeDeep(() => {
+  scheduleRepaint();
+});
+
+// Repaint on scroll/resize
+let repaintScheduled = false;
+function scheduleOverlayRepaint() {
+  if (repaintScheduled) return;
+  repaintScheduled = true;
+  requestAnimationFrame(() => {
+    renderHighlightsFromYDoc(lastPaintOrigin);
+    repaintScheduled = false;
+  });
+}
+window.addEventListener("scroll", scheduleOverlayRepaint, { passive: true });
+window.addEventListener("resize", scheduleOverlayRepaint);
+
+// ====================== Selection -> Highlight ======================
+document.addEventListener("mouseup", () => {
+  setTimeout(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    const text = sel.toString();
+    if (!text) return;
+
+    const norm = normalizeRangeToTextNodes(range);
+    if (!norm || !isText(norm.startContainer) || !isText(norm.endContainer)) return;
+
+    const id = crypto.randomUUID();
+    ydoc.transact(() => {
+      const yH = new Y.Map();
+      const position = computeAbsoluteOffsets(range);
+
+      yH.set("id", id);
+      yH.set("createdAt", Date.now());
+      yH.set("url", location.href);
+      yH.set("text", text);
+      yH.set("start", { xpath: getXPath(norm.startContainer), offset: norm.startOffset });
+      yH.set("end", { xpath: getXPath(norm.endContainer), offset: norm.endOffset });
+      yH.set("position", position);
+
+      yH.set("comments", new Y.Array());
+      yH.set("reactions", new Y.Map());
+
+      yHighlights.set(id, yH);
     });
-    renderSidebar();
-    return;
-  }
 
-  if (data.type === "highlight") {
-    highlightsById[data.id] = { ...data, comments: [], reactions: {} };
-    renderSidebar();
-    applyRemoteHighlight(data);
-  }
+    sel.removeAllRanges();
+  }, 30);
+});
 
-  if (data.type === "comment") {
-    const h = highlightsById[data.highlightId];
-    if (h) {
-      h.comments.push(data.comment);
-      renderSidebar();
+// ====================== Delete / Undo ======================
+document.addEventListener("contextmenu", (e) => {
+  const overlay = e.target.closest(".highlight-overlay");
+  if (overlay && overlay.dataset.highlightId) {
+    e.preventDefault();
+    if (confirm("Delete this highlight?")) {
+      const id = overlay.dataset.highlightId;
+      ydoc.transact(() => {
+        yHighlights.delete(id);
+      });
     }
   }
+});
 
-  if (data.type === "reaction") {
-    const h = highlightsById[data.highlightId];
-    if (h) {
-      if (!h.reactions[data.emoji]) h.reactions[data.emoji] = [];
-      if (data.action === "add") {
-        if (!h.reactions[data.emoji].includes(data.userId))
-          h.reactions[data.emoji].push(data.userId);
-      } else {
-        h.reactions[data.emoji] = h.reactions[data.emoji].filter(u => u !== data.userId);
-      }
-      renderSidebar();
+// ====================== Utilities ======================
+function applyByTextPosition(id, position, expectedText) {
+  if (!position || typeof position.start !== "number" || typeof position.end !== "number") return false;
+
+  let counter = 0;
+  let startNode = null, startOffset = 0;
+  let endNode = null, endOffset = 0;
+
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const len = node.nodeValue.length;
+    const next = counter + len;
+
+    if (!startNode && position.start >= counter && position.start <= next) {
+      startNode = node;
+      startOffset = position.start - counter;
+    }
+    if (!endNode && position.end >= counter && position.end <= next) {
+      endNode = node;
+      endOffset = position.end - counter;
+    }
+    counter = next;
+    if (startNode && endNode) break;
+  }
+
+  if (startNode && endNode) {
+    const r = document.createRange();
+    r.setStart(startNode, startOffset);
+    r.setEnd(endNode, endOffset);
+    if (!expectedText || r.toString() === expectedText) {
+      drawOverlayForRange(r, id);
+      return true;
     }
   }
+  return false;
+}
 
-  if (data.type === "delete") {
-    removeHighlightById(data.id);
-    delete highlightsById[data.id];
-    renderSidebar();
-    return;
-  }
-
-  if (data.type === "presence-state") {
-    renderPresence(data.users);
-    return;
-  }
-
-  if (data.start && data.end) applyRemoteHighlight(data);
-};
-
-// ====================== Highlight Helpers ======================
 function isText(n) { return n && n.nodeType === Node.TEXT_NODE; }
 function isElement(n) { return n && n.nodeType === Node.ELEMENT_NODE; }
 
-function firstTextDescendant(node) { if (!node) return null; if (isText(node)) return node; for (let i = 0; i < node.childNodes.length; i++) { const t = firstTextDescendant(node.childNodes[i]); if (t) return t; } return null; }
-function lastTextDescendant(node) { if (!node) return null; if (isText(node)) return node; for (let i = node.childNodes.length - 1; i >= 0; i--) { const t = lastTextDescendant(node.childNodes[i]); if (t) return t; } return null; }
-function nextTextNodeGlobal(afterNode) { const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n = walker.nextNode(), found = false; while (n) { if (n === afterNode) { found = true; n = walker.nextNode(); break; } n = walker.nextNode(); } return found ? n : null; }
-function prevTextNodeGlobal(beforeNode) { const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let prev = null, n = walker.nextNode(); while (n) { if (n === beforeNode) return prev; prev = n; n = walker.nextNode(); } return null; }
+function getXPath(node) {
+  if (!node) return "";
+  if (isText(node)) {
+    const parent = node.parentNode;
+    const parentPath = getXPath(parent);
+    const textSiblings = Array.from(parent.childNodes).filter(n => isText(n));
+    const index = textSiblings.indexOf(node) + 1;
+    return `${parentPath}/text()[${index}]`;
+  }
+  if (isElement(node)) {
+    if (node === document.documentElement) return "/html";
+    if (node === document.body) return "/html/body";
+    const tag = node.tagName.toLowerCase();
+    let index = 1;
+    for (let s = node.previousElementSibling; s; s = s.previousElementSibling) {
+      if (s.tagName.toLowerCase() === tag) index++;
+    }
+    return `${getXPath(node.parentNode)}/${tag}[${index}]`;
+  }
+  return getXPath(node.parentNode);
+}
 
-function getXPath(node) { if (!node) return ""; if (isText(node)) { const parent = node.parentNode; const parentPath = getXPath(parent); const textSiblings = Array.from(parent.childNodes).filter(n => isText(n)); const index = textSiblings.indexOf(node) + 1; return `${parentPath}/text()[${index}]`; } if (isElement(node)) { if (node === document.documentElement) return "/html"; if (node === document.body) return "/html/body"; const tag = node.tagName.toLowerCase(); let index = 1; for (let s = node.previousElementSibling; s; s = s.previousElementSibling) { if (s.tagName.toLowerCase() === tag) index++; } return `${getXPath(node.parentNode)}/${tag}[${index}]`; } return getXPath(node.parentNode); }
-function getNodeByXPath(xpath) { const result = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null); return result.singleNodeValue || null; }
-function resolveBoundary(boundary) { if (!boundary) return null; const node = getNodeByXPath(boundary.xpath); if (!isText(node)) return null; const max = node.nodeValue.length; const offset = Math.max(0, Math.min(boundary.offset, max)); return { node, offset }; }
+function getNodeByXPath(xpath) {
+  const result = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+  return result.singleNodeValue || null;
+}
 
-function normalizeRangeToTextNodes(range) { let { startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo } = range; if (isElement(sc)) { if (so < sc.childNodes.length) { const child = sc.childNodes[so]; let t = firstTextDescendant(child) || nextTextNodeGlobal(child); if (!t) return null; sc = t; so = 0; } else { const prev = sc.childNodes[so - 1]; let t = lastTextDescendant(prev) || prevTextNodeGlobal(sc); if (!t) return null; sc = t; so = sc.nodeValue.length; } } else if (!isText(sc)) { const t = nextTextNodeGlobal(sc) || prevTextNodeGlobal(sc); if (!t) return null; sc = t; so = 0; } if (isElement(ec)) { if (eo > 0) { const child = ec.childNodes[eo - 1]; let t = lastTextDescendant(child) || prevTextNodeGlobal(ec); if (!t) return null; ec = t; eo = ec.nodeValue.length; } else { const child = ec.childNodes[0]; let t = firstTextDescendant(child) || nextTextNodeGlobal(ec); if (!t) return null; ec = t; eo = 0; } } else if (!isText(ec)) { const t = prevTextNodeGlobal(ec) || nextTextNodeGlobal(ec); if (!t) return null; ec = t; eo = ec.nodeValue.length; } return { startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo }; }
+function resolveBoundary(boundary) {
+  if (!boundary) return null;
+  const node = getNodeByXPath(boundary.xpath);
+  if (!isText(node)) return null;
+  const max = node.nodeValue.length;
+  const offset = Math.max(0, Math.min(boundary.offset, max));
+  return { node, offset };
+}
 
-function computeAbsoluteOffsets(range) { const norm = normalizeRangeToTextNodes(range); if (!norm) return { start: null, end: null }; let counter = 0, startAbs = null, endAbs = null; const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); while (walker.nextNode()) { const node = walker.currentNode, len = node.nodeValue.length; if (node === norm.startContainer && startAbs === null) { startAbs = counter + norm.startOffset; } if (node === norm.endContainer && endAbs === null) { endAbs = counter + norm.endOffset; } counter += len; if (startAbs !== null && endAbs !== null) break; } return { start: startAbs, end: endAbs }; }
+function normalizeRangeToTextNodes(range) {
+  return range; // simplified for overlay system
+}
 
-function surroundRange(range, className, id) { const span = document.createElement("span"); span.className = className; if (id) span.dataset.highlightId = id; try { range.surroundContents(span); } catch { const frag = range.extractContents(); span.appendChild(frag); range.insertNode(span); } }
-
-// ====================== Selection to highlight ======================
-document.addEventListener("mouseup", () => { setTimeout(() => { const sel = window.getSelection(); if (!sel || sel.rangeCount === 0) return; const range = sel.getRangeAt(0); const text = sel.toString(); if (!text) return; const norm = normalizeRangeToTextNodes(range); if (!norm || !isText(norm.startContainer) || !isText(norm.endContainer)) return; const ctx = norm.startContainer.nodeValue || ""; const prefix = ctx.slice(Math.max(0, norm.startOffset - 15), norm.startOffset); const suffix = ctx.slice(norm.endOffset, norm.endOffset + 15); const pos = computeAbsoluteOffsets(range); if (pos.start == null || pos.end == null || pos.start === pos.end) return; const id = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random()); const payload = { type: "highlight", id, url: location.href, text, start: { xpath: getXPath(norm.startContainer), offset: norm.startOffset }, end: { xpath: getXPath(norm.endContainer), offset: norm.endOffset }, quote: { prefix, exact: text, suffix }, position: pos }; socket.send(JSON.stringify(payload)); myHighlights.push(id); const local = range.cloneRange(); surroundRange(local, "my-highlight", id); sel.removeAllRanges(); }, 30); });
-
-// ====================== Delete / Undo ======================
-function removeHighlightById(id) { let removed = 0; let spans = document.querySelectorAll(`[data-highlight-id="${id}"]`); while (spans.length > 0) { spans.forEach(span => { const parent = span.parentNode; if (!parent) return; while (span.firstChild) parent.insertBefore(span.firstChild, span); parent.removeChild(span); removed++; }); spans = document.querySelectorAll(`[data-highlight-id="${id}"]`); } if (removed > 0) { console.log(`🗑️ Fully removed ${removed} span(s) for highlight:`, id); } }
-document.addEventListener("contextmenu", (e) => { const span = e.target.closest(".my-highlight"); if (span && span.dataset.highlightId) { e.preventDefault(); if (confirm("Delete this highlight?")) { const id = span.dataset.highlightId; removeHighlightById(id); socket.send(JSON.stringify({ type: "delete", id, url: location.href })); } } });
-document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "z") { const lastId = myHighlights.pop(); if (lastId) { removeHighlightById(lastId); socket.send(JSON.stringify({ type: "delete", id: lastId, url: location.href })); } } });
-
-// ====================== Apply Remote ======================
-function applyRemoteHighlight({ id, text, start, end, quote, position }) { if (!id) return; removeHighlightById(id); let applied = false; const sb = resolveBoundary(start), eb = resolveBoundary(end); if (sb && eb) { const r = document.createRange(); r.setStart(sb.node, sb.offset); r.setEnd(eb.node, eb.offset); if (r.toString() === text) { surroundRange(r, "my-highlight", id); applied = true; } } if (!applied && position && typeof position.start === "number" && typeof position.end === "number") { let counter = 0; const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); while (walker.nextNode()) { const node = walker.currentNode, len = node.nodeValue.length, next = counter + len; if (position.start >= counter && position.end <= next) { const r = document.createRange(); r.setStart(node, Math.max(0, Math.min(position.start - counter, len))); r.setEnd(node, Math.max(0, Math.min(position.end - counter, len))); surroundRange(r, "my-highlight textpos", id); applied = true; break; } counter = next; } } if (!applied && quote && quote.exact) { const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); while (walker.nextNode()) { const node = walker.currentNode; let idx = node.nodeValue.indexOf(quote.exact); while (idx !== -1) { const r = document.createRange(); r.setStart(node, idx); r.setEnd(node, idx + quote.exact.length); surroundRange(r, "my-highlight textquote", id); applied = true; break; } if (applied) break; } } if (!applied) console.warn("⚠️ Could not apply remote highlight:", id, text); }
+function computeAbsoluteOffsets(range) {
+  let counter = 0, startAbs = null, endAbs = null;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const len = node.nodeValue.length;
+    if (node === range.startContainer) startAbs = counter + range.startOffset;
+    if (node === range.endContainer) endAbs = counter + range.endOffset;
+    counter += len;
+    if (startAbs !== null && endAbs !== null) break;
+  }
+  return { start: startAbs, end: endAbs };
+}
