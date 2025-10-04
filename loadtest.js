@@ -3,10 +3,20 @@ import WebSocket from "ws";
 import * as Y from "yjs";
 
 const SERVER_URL = "ws://localhost:8080";
-const ROOM_ID = "load-test-room";
-const PAGE_ID = "test-page-1";
-const NUM_CLIENTS = 20; // start small, scale up
-const clients = [];
+
+// ----- Config -----
+const NUM_CLIENTS = 500;
+const NUM_ROOMS = 20;
+const NUM_PAGES_PER_ROOM = 5;
+const MAX_HIGHLIGHTS_PER_CLIENT = 20; // cap per client
+const SEND_INTERVAL_MS = [2000, 5000]; // 2–5 seconds
+// -------------------
+
+function pickRoomPage(i) {
+  const roomId = "room-" + (i % NUM_ROOMS);
+  const pageId = "page-" + (Math.floor(i / NUM_ROOMS) % NUM_PAGES_PER_ROOM);
+  return { roomId, pageId };
+}
 
 function makeFakeUpdate(ydoc) {
   const id = "hl-" + Math.floor(Math.random() * 100000);
@@ -24,29 +34,38 @@ function makeFakeUpdate(ydoc) {
   return Y.encodeStateAsUpdate(ydoc);
 }
 
+const clients = [];
+
 for (let i = 0; i < NUM_CLIENTS; i++) {
   const ws = new WebSocket(SERVER_URL);
   const ydoc = new Y.Doc();
-
-  // keep track of sent updates → timestamp
-  const pending = new Map();
+  const { roomId, pageId } = pickRoomPage(i);
+  let sentCount = 0;
 
   ws.on("open", () => {
-    ws.send(JSON.stringify({ type: "join", roomId: ROOM_ID, pageId: PAGE_ID }));
+    ws.send(JSON.stringify({ type: "join", roomId, pageId }));
 
-    setInterval(() => {
+    // schedule sending updates until MAX_HIGHLIGHTS_PER_CLIENT
+    const interval = setInterval(() => {
+      if (sentCount >= MAX_HIGHLIGHTS_PER_CLIENT) {
+        clearInterval(interval);
+        return;
+      }
+
       const update = makeFakeUpdate(ydoc);
-      const msg = {
+      const sentAt = Date.now();
+
+      ws.send(JSON.stringify({
         type: "y-update",
-        roomId: ROOM_ID,
-        pageId: PAGE_ID,
+        roomId,
+        pageId,
         update: Array.from(update),
-        sentAt: Date.now(), // attach timestamp
-        clientId: i,
-      };
-      ws.send(JSON.stringify(msg));
-      pending.set(msg.sentAt, msg);
-    }, 2000 + Math.random() * 3000);
+        sentAt,
+        clientId: i
+      }));
+
+      sentCount++;
+    }, SEND_INTERVAL_MS[0] + Math.random() * (SEND_INTERVAL_MS[1] - SEND_INTERVAL_MS[0]));
   });
 
   ws.on("message", (raw) => {
@@ -56,11 +75,10 @@ for (let i = 0; i < NUM_CLIENTS; i++) {
       const update = new Uint8Array(data.update);
       Y.applyUpdate(ydoc, update);
 
-      // measure latency if this update originated here
-      if (data.sentAt && pending.has(data.sentAt)) {
+      // latency measurement: only for messages this client sent
+      if (data.sentAt && data.clientId === i) {
         const latency = Date.now() - data.sentAt;
-        console.log(`[Client ${i}] Roundtrip latency: ${latency} ms`);
-        pending.delete(data.sentAt);
+        console.log(`[Client ${i}] roundtrip latency: ${latency} ms`);
       }
     }
 
@@ -77,4 +95,4 @@ for (let i = 0; i < NUM_CLIENTS; i++) {
   clients.push(ws);
 }
 
-console.log(`🚀 Spawned ${NUM_CLIENTS} fake clients`);
+console.log(`🚀 Spawned ${NUM_CLIENTS} clients across ${NUM_ROOMS} rooms × ${NUM_PAGES_PER_ROOM} pages`);
