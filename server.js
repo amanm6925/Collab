@@ -120,15 +120,22 @@ wss.on("connection", (ws) => {
 
       const key = roomKey(msg.roomId, msg.pageId);
       const set = rooms.get(key) || new Set();
-      const payload = JSON.stringify({ type: "y-update", update: msg.update });
+
+      const payload = JSON.stringify({
+        type: "y-update",
+        update: msg.update,
+        sentAt: msg.sentAt || null,     // ✅ pass through latency timestamp
+        clientId: msg.clientId || null, // ✅ pass through client id
+      });
 
       for (const client of set) {
-        if (client !== ws && client.readyState === 1) {
+        if (client.readyState === 1) {
           client.send(payload);
         }
       }
       return;
     }
+
   });
 
   ws.on("close", () => {
