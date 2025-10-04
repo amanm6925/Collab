@@ -7406,6 +7406,8 @@
 
   // content.js
   var myUserId = "anon-" + Math.floor(Math.random() * 1e4);
+  var roomId = "demo-room-1";
+  var pageId = btoa(location.href).slice(0, 12);
   var ydoc = new Doc();
   var yHighlights = ydoc.getMap("highlights");
   function createSidebar() {
@@ -7562,7 +7564,8 @@
       socket.send(
         JSON.stringify({
           type: "y-update",
-          url: location.href,
+          roomId,
+          pageId,
           update: Array.from(update)
         })
       );
@@ -7574,8 +7577,8 @@
     scheduleRepaint();
   });
   socket.addEventListener("open", () => {
-    socket.send(JSON.stringify({ type: "join", url: location.href }));
-    socket.send(JSON.stringify({ type: "presence", url: location.href, userId: myUserId }));
+    socket.send(JSON.stringify({ type: "join", roomId, pageId }));
+    socket.send(JSON.stringify({ type: "presence", roomId, pageId, userId: myUserId }));
   });
   socket.addEventListener("message", (ev) => {
     const data = JSON.parse(ev.data);
@@ -7712,7 +7715,8 @@
         const yH = new YMap();
         yH.set("id", id2);
         yH.set("createdAt", Date.now());
-        yH.set("url", location.href);
+        yH.set("roomId", roomId);
+        yH.set("pageId", pageId);
         yH.set("text", text2);
         const ySelectors = new YArray();
         const pos = makeTextPositionSelector(range);

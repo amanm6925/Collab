@@ -1,62 +1,87 @@
-// server.js (Node 18+, CommonJS)
-const { WebSocketServer } = require("ws");
-const crypto = require("crypto");
-const Y = require("yjs");
+// server.js
+import { WebSocketServer } from "ws";
+import * as Y from "yjs";
+import admin from "firebase-admin";
+import fs from "fs";
 
-const PORT = process.env.PORT || 8080;
+// --- Firestore Init ---
+admin.initializeApp({
+  credential: admin.credential.cert(
+    JSON.parse(fs.readFileSync("./serviceAccountKey.json", "utf8"))
+  )
+});
+const db = admin.firestore();
 
-// ---------- Live rooms ----------
-const rooms = new Map(); // roomId -> Set<ws>
-function joinRoom(ws, roomId) {
-  ws.roomId = roomId;
-  if (!rooms.has(roomId)) rooms.set(roomId, new Set());
-  rooms.get(roomId).add(ws);
-}
-function leaveRoom(ws) {
-  if (!ws.roomId) return;
-  const set = rooms.get(ws.roomId);
-  if (set) {
-    set.delete(ws);
-    if (set.size === 0) rooms.delete(ws.roomId);
-  }
-  ws.roomId = null;
-}
-function broadcastToRoom(roomId, payload, except) {
-  const set = rooms.get(roomId);
-  if (!set) return;
-  const data = JSON.stringify(payload);
-  for (const client of set) {
-    if (client !== except && client.readyState === 1) client.send(data);
-  }
+// --- Memory storage ---
+const rooms = new Map();   // {roomId::pageId -> Set<WebSocket>}
+const ydocs = new Map();   // {roomId::pageId -> Y.Doc}
+const saveTimers = new Map();
+
+// --- Helpers ---
+function roomKey(roomId, pageId) {
+  return `${roomId}::${pageId}`;
 }
 
-// ---------- Yjs Docs per room ----------
-const ydocs = new Map(); // roomId -> Y.Doc
-function getYDoc(roomId) {
-  if (!ydocs.has(roomId)) {
+function getYDoc(roomId, pageId) {
+  const key = roomKey(roomId, pageId);
+  if (!ydocs.has(key)) {
     const ydoc = new Y.Doc();
-    ydocs.set(roomId, ydoc);
+
+    // 🔹 Try to load snapshot from Firestore
+    loadSnapshot(roomId, pageId, ydoc);
+
+    // 🔹 Listen for updates -> schedule snapshot
+    ydoc.on("update", () => {
+      scheduleSnapshot(roomId, pageId, ydoc);
+    });
+
+    ydocs.set(key, ydoc);
   }
-  return ydocs.get(roomId);
+  return ydocs.get(key);
 }
 
-function roomIdFromUrl(raw) {
-  try {
-    const u = new URL(raw);
-    u.hash = "";
-    const params = [...u.searchParams.entries()].sort(([a], [b]) =>
-      a.localeCompare(b)
-    );
-    u.search = params.length
-      ? "?" + new URLSearchParams(params).toString()
-      : "";
-    return u.origin + u.pathname + u.search;
-  } catch {
-    return raw || "unknown";
+async function loadSnapshot(roomId, pageId, ydoc) {
+  const snapRef = db.collection("rooms")
+    .doc(roomId)
+    .collection("pages")
+    .doc(pageId);
+
+  const doc = await snapRef.get();
+  if (doc.exists) {
+    const data = doc.data();
+    if (data?.snapshot) {
+      const update = Buffer.from(data.snapshot, "base64");
+      Y.applyUpdate(ydoc, update);
+      console.log(`✅ Loaded snapshot for ${roomId}/${pageId}`);
+    }
   }
 }
 
-// ---------- WebSocket server ----------
+function scheduleSnapshot(roomId, pageId, ydoc) {
+  const key = roomKey(roomId, pageId);
+
+  if (saveTimers.has(key)) clearTimeout(saveTimers.get(key));
+  saveTimers.set(key, setTimeout(() => saveSnapshot(roomId, pageId, ydoc), 5000)); // every 5s
+}
+
+async function saveSnapshot(roomId, pageId, ydoc) {
+  const update = Y.encodeStateAsUpdate(ydoc);
+  const base64 = Buffer.from(update).toString("base64");
+
+  await db.collection("rooms")
+    .doc(roomId)
+    .collection("pages")
+    .doc(pageId)
+    .set({
+      snapshot: base64,
+      updatedAt: Date.now(),
+    }, { merge: true });
+
+  console.log(`💾 Saved snapshot for ${roomId}/${pageId}`);
+}
+
+// --- WebSocket server ---
+const PORT = process.env.PORT || 8080;
 const wss = new WebSocketServer({ port: PORT });
 console.log(`✅ WS server running at ws://localhost:${PORT}`);
 
@@ -72,49 +97,44 @@ wss.on("connection", (ws) => {
       return;
     }
 
-    // JOIN: add to room + send snapshot
-    if (msg.type === "join" && msg.url) {
-      const roomId = roomIdFromUrl(msg.url);
-      joinRoom(ws, roomId);
-      const ydoc = getYDoc(roomId);
+    if (msg.type === "join" && msg.roomId && msg.pageId) {
+      const ydoc = getYDoc(msg.roomId, msg.pageId);
 
       const state = Y.encodeStateAsUpdate(ydoc);
-      ws.send(
-        JSON.stringify({
-          type: "y-sync",
-          update: Array.from(state),
-        })
-      );
-      console.log(`➡️ Sync state sent to new client in ${roomId}`);
+      ws.send(JSON.stringify({ type: "y-sync", update: Array.from(state) }));
+
+      if (!ws.roomKey) {
+        const key = roomKey(msg.roomId, msg.pageId);
+        ws.roomKey = key;
+        if (!rooms.has(key)) rooms.set(key, new Set());
+        rooms.get(key).add(ws);
+      }
+
       return;
     }
 
-    // Y-UPDATE: apply to room doc + broadcast
-    if (msg.type === "y-update" && msg.url && msg.update) {
-      const roomId = roomIdFromUrl(msg.url);
-      const ydoc = getYDoc(roomId);
-
+    if (msg.type === "y-update" && msg.roomId && msg.pageId && msg.update) {
+      const ydoc = getYDoc(msg.roomId, msg.pageId);
       const update = new Uint8Array(msg.update);
       Y.applyUpdate(ydoc, update);
 
-      broadcastToRoom(roomId, { type: "y-update", update: msg.update }, ws);
+      const key = roomKey(msg.roomId, msg.pageId);
+      const set = rooms.get(key) || new Set();
+      const payload = JSON.stringify({ type: "y-update", update: msg.update });
+
+      for (const client of set) {
+        if (client !== ws && client.readyState === 1) {
+          client.send(payload);
+        }
+      }
       return;
-    }
-
-    // Presence (lightweight, not persisted)
-    if (msg.type === "presence" && msg.url && msg.userId) {
-      const roomId = roomIdFromUrl(msg.url);
-      const users = Array.from((rooms.get(roomId) || new Set()))
-        .map((c) => c.userId)
-        .filter(Boolean);
-
-      ws.userId = msg.userId;
-      broadcastToRoom(roomId, { type: "presence-state", users });
     }
   });
 
   ws.on("close", () => {
-    leaveRoom(ws);
+    if (ws.roomKey && rooms.has(ws.roomKey)) {
+      rooms.get(ws.roomKey).delete(ws);
+    }
     console.log("Client disconnected");
   });
 });

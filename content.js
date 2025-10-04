@@ -4,6 +4,11 @@ import * as Y from "yjs";
 // ====================== Globals ======================
 const myUserId = "anon-" + Math.floor(Math.random() * 10000);
 
+// 🔹 Temporary hardcoded room (replace with UI / Firestore later)
+const roomId = "demo-room-1";
+// 🔹 Derive a stable pageId from the current URL (base64, truncated)
+const pageId = btoa(location.href).slice(0, 12);
+
 // Our CRDT document
 const ydoc = new Y.Doc();
 const yHighlights = ydoc.getMap("highlights");
@@ -195,7 +200,8 @@ ydoc.on("update", (update, origin) => {
     socket.send(
       JSON.stringify({
         type: "y-update",
-        url: location.href,
+        roomId,
+        pageId,
         update: Array.from(update),
       })
     );
@@ -210,8 +216,8 @@ ydoc.on("updateV2", (update, origin) => {
 });
 
 socket.addEventListener("open", () => {
-  socket.send(JSON.stringify({ type: "join", url: location.href }));
-  socket.send(JSON.stringify({ type: "presence", url: location.href, userId: myUserId }));
+  socket.send(JSON.stringify({ type: "join", roomId, pageId }));
+  socket.send(JSON.stringify({ type: "presence", roomId, pageId, userId: myUserId }));
 });
 
 socket.addEventListener("message", (ev) => {
@@ -244,7 +250,6 @@ function renderPresence(users) {
 }
 
 // ====================== Canonical Anchors (selectors[]) ======================
-// We'll store three selectors per highlight inside yH.get("selectors") (Y.Array):
 // 1) TextPositionSelector: { type:'TextPositionSelector', start, end }
 // 2) TextQuoteSelector: { type:'TextQuoteSelector', exact, prefix, suffix }
 // 3) RangeSelector: { type:'RangeSelector', startContainer, startOffset, endContainer, endOffset }
@@ -299,7 +304,6 @@ function applyHighlightFromY(id, yH, origin = "remote-update") {
   if (rangeSel) {
     const r = rangeFromXPath(rangeSel);
     if (r) {
-      // Validate with quote if present
       if (!quoteSel || quoteMatchesRange(quoteSel, r)) {
         drawOverlayForRange(r, id);
         return;
@@ -307,7 +311,7 @@ function applyHighlightFromY(id, yH, origin = "remote-update") {
     }
   }
 
-  // 3) Last resort: scan by TextQuote only (strict prefix/suffix)
+  // 3) Last resort: scan by TextQuote only
   if (quoteSel) {
     const r = rangeFromTextQuote(quoteSel);
     if (r) {
@@ -390,7 +394,8 @@ document.addEventListener("mouseup", () => {
       const yH = new Y.Map();
       yH.set("id", id);
       yH.set("createdAt", Date.now());
-      yH.set("url", location.href);
+      yH.set("roomId", roomId);
+      yH.set("pageId", pageId);
       yH.set("text", text);
 
       // selectors[]
@@ -479,8 +484,7 @@ function getNodeByXPath(xpath) {
 
 // ----- Normalization / offsets -----
 function normalizeRangeToTextNodes(range) {
-  // overlay approach is tolerant; still ensure we’re anchored to text
-  return range;
+  return range; // overlay approach is tolerant
 }
 
 function absoluteOffsetsFromRange(range) {
@@ -538,7 +542,6 @@ function quoteMatchesRange(quote, range) {
   const got = range.toString();
   if (got !== quote.exact) return false;
 
-  // Optional stricter checks with prefix/suffix
   if (quote.prefix) {
     const sc = range.startContainer;
     const so = range.startOffset;
